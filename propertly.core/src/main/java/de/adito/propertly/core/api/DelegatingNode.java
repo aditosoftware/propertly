@@ -178,7 +178,7 @@ public class DelegatingNode extends AbstractNode
     DelegatingNode child = createChild(executeReadOnDelegate(pDelegate -> pDelegate.findNode(pPropertyDescription)));
     if (children == null)
       children = new NodeChildren();
-    children.add(pIndex, child);
+    children.addNew(pIndex, child);
     fireNodeAdded(child.getProperty().getDescription(), pAttributes);
     return child;
   }

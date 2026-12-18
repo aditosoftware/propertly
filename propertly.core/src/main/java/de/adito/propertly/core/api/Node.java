@@ -85,30 +85,63 @@ public class Node extends AbstractNode
       value = pppCopy;
       HierarchyHelper.setNode(pppCopy, this);
 
+      if (children == null)
+        children = new NodeChildren();
+      else
+        children.clear();
+
+      boolean mutableProvider = pppProvider instanceof IMutablePropertyPitProvider;
       if (pppProvider.getPit().isValid()) {
         INode node = HierarchyHelper.getNode(pppProvider);
         List<INode> childNodes = node.getChildren();
         assert childNodes != null;
-        if (children == null)
-          children = new NodeChildren();
-        else
-          children.clear();
-        for (INode remoteChild : childNodes) {
-          IProperty property = remoteChild.getProperty();
-          IPropertyDescription description = property.getDescription();
-          INode newChild = createChild(description, property.isDynamic());
-          children.add(newChild);
-          newChild.setValue(remoteChild.getValue(), pAttributes);
+        if (!mutableProvider) {
+          NodeChildren.StaticPitLayout layout = NodeChildren.StaticPitLayout.forProvider(pppProvider.getClass());
+          int[] canonicalIndices = mapStaticChildrenToLayout(layout, childNodes);
+          if (canonicalIndices != null) {
+            children.beginStaticBuild(layout, canonicalIndices);
+            for (int i = 0; i < childNodes.size(); i++) {
+              INode remoteChild = childNodes.get(i);
+              IProperty property = remoteChild.getProperty();
+              INode newChild = createChild(property.getDescription(), property.isDynamic());
+              children.addBuilt(canonicalIndices[i], newChild);
+              newChild.setValue(remoteChild.getValue(), pAttributes);
+            }
+            children.finishStaticBuild();
+          }
+          else {
+            for (INode remoteChild : childNodes) {
+              IProperty property = remoteChild.getProperty();
+              INode newChild = createChild(property.getDescription(), property.isDynamic());
+              children.add(newChild);
+              newChild.setValue(remoteChild.getValue(), pAttributes);
+            }
+          }
+        }
+        else {
+          for (INode remoteChild : childNodes) {
+            IProperty property = remoteChild.getProperty();
+            IPropertyDescription description = property.getDescription();
+            INode newChild = createChild(description, property.isDynamic());
+            children.add(newChild);
+            newChild.setValue(remoteChild.getValue(), pAttributes);
+          }
         }
       }
       else {
-        Set<IPropertyDescription> descriptions = PPPIntrospector.get(pppProvider.getClass());
-        if (children == null)
-          children = new NodeChildren();
-        else
-          children.clear();
-        for (IPropertyDescription description : descriptions)
-          children.add(createChild(description, false));
+        if (!mutableProvider) {
+          NodeChildren.StaticPitLayout layout = NodeChildren.StaticPitLayout.forProvider(pppProvider.getClass());
+          children.beginStaticBuild(layout);
+          IPropertyDescription[] descriptions = layout.getDescriptions();
+          for (int i = 0; i < descriptions.length; i++)
+            children.addBuilt(i, createChild(descriptions[i], false));
+          children.finishStaticBuild();
+        }
+        else {
+          Set<IPropertyDescription> descriptions = PPPIntrospector.get(pppProvider.getClass());
+          for (IPropertyDescription description : descriptions)
+            children.add(createChild(description, false));
+        }
       }
     }
     else {
@@ -118,6 +151,26 @@ public class Node extends AbstractNode
     fireValueChange(oldValue, value, pAttributes);
     onFinish.forEach(Runnable::run);
     return value;
+  }
+
+  @Nullable
+  private static int[] mapStaticChildrenToLayout(NodeChildren.StaticPitLayout pLayout, List<INode> pChildNodes)
+  {
+    int count = pLayout.size();
+    if (pChildNodes.size() != count)
+      return null;
+    int[] result = new int[count];
+    boolean[] used = new boolean[count];
+    for (int i = 0; i < count; i++)
+    {
+      IPropertyDescription description = pChildNodes.get(i).getProperty().getDescription();
+      int canonicalIndex = pLayout.indexOf(description.getName());
+      if (canonicalIndex < 0 || used[canonicalIndex])
+        return null;
+      used[canonicalIndex] = true;
+      result[i] = canonicalIndex;
+    }
+    return result;
   }
 
   @Nullable
@@ -190,7 +243,7 @@ public class Node extends AbstractNode
     if (children == null)
       children = new NodeChildren();
     INode child = createChild(pPropertyDescription, true);
-    children.add(pIndex, child);
+    children.addNew(pIndex, child);
     fireNodeAdded(child.getProperty().getDescription(), pAttributes);
     return child;
   }

@@ -1,12 +1,13 @@
 package de.adito.propertly.core.api;
 
 import de.adito.propertly.core.spi.*;
-import de.adito.propertly.test.core.impl.ColoredPitProvider;
+import de.adito.propertly.test.core.impl.*;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
 
+import java.awt.Color;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -400,6 +401,58 @@ class NodeChildrenTest
           }
       );
     }
+
+    @Test
+    void shouldBeRandomAccessAndFailFastLikeBaselineList()
+    {
+      List<INode> view = nodeChildren.asList();
+      assertTrue(view instanceof RandomAccess, "baseline unmodifiable ArrayList view is RandomAccess");
+
+      Iterator<INode> iterator = view.iterator();
+      assertNotNull(iterator.next());
+      nodeChildren.add(createSimpleNode("ConcurrentChange"));
+      assertThrows(ConcurrentModificationException.class, iterator::next,
+                   "iterator must fail fast after structural modification");
+
+      ListIterator<INode> listIterator = view.listIterator();
+      assertNotNull(listIterator.next());
+      nodeChildren.remove(0);
+      assertThrows(ConcurrentModificationException.class, listIterator::next,
+                   "list iterator must fail fast after structural modification");
+    }
+
+    @Test
+    void subListShouldBeUnmodifiableRandomAccessAndFailFastLikeBaselineList()
+    {
+      List<INode> view = nodeChildren.asList();
+      List<INode> subList = view.subList(0, 1);
+
+      assertAll(
+          () -> assertTrue(subList instanceof RandomAccess, "baseline unmodifiable subList view is RandomAccess"),
+          () -> assertEquals(1, subList.size(), "subList size must match selected range"),
+          () -> assertEquals("MyFirstNode", subList.get(0).getProperty().getName(), "subList must expose selected range"),
+          () -> assertThrows(UnsupportedOperationException.class, () -> subList.set(0, createSimpleNode("X")),
+                             "subList must be unmodifiable"),
+          () -> assertThrows(IndexOutOfBoundsException.class, () -> view.subList(-1, 1), "negative fromIndex must throw"),
+          () -> assertThrows(IllegalArgumentException.class, () -> view.subList(1, 0), "fromIndex after toIndex must throw")
+      );
+
+      List<INode> nested = subList.subList(0, 1);
+      nodeChildren.add(createSimpleNode("ConcurrentChange"));
+
+      assertAll(
+          () -> assertThrows(ConcurrentModificationException.class, subList::size,
+                             "subList size must fail fast after structural modification"),
+          () -> assertThrows(ConcurrentModificationException.class, () -> subList.get(0),
+                             "subList access must fail fast after structural modification"),
+          () -> assertThrows(ConcurrentModificationException.class, subList::iterator,
+                             "subList iterator creation must fail fast after structural modification"),
+          () -> assertThrows(ConcurrentModificationException.class, subList::listIterator,
+                             "subList list iterator creation must fail fast after structural modification"),
+          () -> assertThrows(ConcurrentModificationException.class, nested::size,
+                             "nested subList must fail fast after structural modification")
+      );
+    }
   }
 
   /**
@@ -504,6 +557,172 @@ class NodeChildrenTest
       assertAll(
           () -> assertThrows(IndexOutOfBoundsException.class, () -> nodeChildren.get(-1), "negative index must throw"),
           () -> assertThrows(IndexOutOfBoundsException.class, () -> nodeChildren.get(2), "too large index must throw")
+      );
+    }
+  }
+
+  /**
+   * Tests that storage scales when the backing array has to grow and that all
+   * views stay live across growth.
+   */
+  @Nested
+  class GrowthAndLargeCollections
+  {
+    @Test
+    void shouldFindAndUpdateManyChildren()
+    {
+      List<INode> view = nodeChildren.asList();
+      List<INode> expected = new ArrayList<>();
+      expected.add(nodeChildren.get(0));
+      expected.add(nodeChildren.get(1));
+      for (int i = 0; i < 40; i++)
+      {
+        INode child = createSimpleNode("Child" + i);
+        nodeChildren.add(child);
+        expected.add(child);
+        assertNotNull(nodeChildren.find("Child" + i), "new child must be found");
+      }
+
+      assertAll(
+          () -> assertEquals(42, view.size(), "live view must reflect grown storage"),
+          () -> assertEquals(expected, view, "live view must expose all children in insertion order"),
+          () -> assertEquals(41, nodeChildren.indexOf(expected.get(41).getProperty().getDescription()),
+                             "index lookup must work for grown storage"),
+          () -> assertNull(nodeChildren.find("missing"), "unknown names must not be found")
+      );
+
+      nodeChildren.add(createSimpleNode("Child0"));
+      assertEquals(42, view.size(), "duplicate names must still be ignored");
+
+      INode middle = expected.get(20);
+      assertTrue(nodeChildren.remove(middle));
+      assertNull(nodeChildren.find("Child18"));
+      assertEquals(41, view.size());
+      assertEquals(19, nodeChildren.indexOf(expected.get(19).getProperty().getDescription()));
+
+      nodeChildren.rename(expected.get(10).getProperty().getDescription(), "RenamedChild");
+      assertSame(expected.get(10), nodeChildren.find("RenamedChild"));
+      assertNull(nodeChildren.find("Child8"));
+    }
+
+    @Test
+    void shouldRenameWithoutPriorLookup()
+    {
+      INode renamed = nodeChildren.get(0);
+      nodeChildren.rename(renamed.getProperty().getDescription(), "DirectRename");
+
+      assertAll(
+          () -> assertSame(renamed, nodeChildren.find("DirectRename"), "renamed child must be found"),
+          () -> assertNull(nodeChildren.find("MyFirstNode"), "old name must not resolve")
+      );
+    }
+
+    @Test
+    void indexedLookupStaysConsistentAcrossResizeAndDeletion()
+    {
+      NodeChildren children = new NodeChildren();
+      List<String> names = Arrays.asList("Aa", "BB", "Alpha", "Beta", "Gamma", "Delta", "Epsilon",
+                                         "Zeta", "Eta", "Theta", "Iota", "Kappa");
+      List<INode> nodes = new ArrayList<>();
+      for (String name : names)
+      {
+        INode node = createSimpleNode(name);
+        nodes.add(node);
+        children.add(node);
+      }
+      // force creation of the compact index
+      for (String name : names)
+        assertNotNull(children.find(name), "precondition: " + name + " must be found");
+
+      // remove the first element of collision clusters and keep verifying all remaining entries
+      for (int i = 0; i < names.size(); i += 2)
+      {
+        assertTrue(children.remove(nodes.get(i)));
+        assertNull(children.find(names.get(i)));
+        for (int j = i + 1; j < names.size(); j += 2)
+          assertSame(nodes.get(j), children.find(names.get(j)), "remaining child must stay reachable: " + names.get(j));
+      }
+
+      children.add(createSimpleNode("Final"));
+      assertNotNull(children.find("Final"));
+      assertNotNull(children.find(names.get(names.size() - 1)));
+    }
+
+    @Test
+    void removingForeignNodeWithExistingNameKeepsListButDropsNameMapping()
+    {
+      INode original = nodeChildren.get(0);
+      INode other = nodeChildren.get(1);
+      INode foreign = createSimpleNode(original.getProperty().getName());
+
+      assertTrue(nodeChildren.remove(foreign));
+      assertAll(
+          () -> assertEquals(2, nodeChildren.asList().size(), "list entry must stay untouched"),
+          () -> assertSame(original, nodeChildren.get(0), "original node must stay in list"),
+          () -> assertNull(nodeChildren.find(original.getProperty().getName()), "name mapping must be dropped"),
+          () -> assertSame(other, nodeChildren.find(other.getProperty().getName()))
+      );
+
+      INode replacement = createSimpleNode(original.getProperty().getName());
+      nodeChildren.add(replacement);
+      assertAll(
+          () -> assertEquals(3, nodeChildren.asList().size(), "same name can be added again"),
+          () -> assertSame(replacement, nodeChildren.find(replacement.getProperty().getName()))
+      );
+    }
+
+    @Test
+    void removeFollowsNameMappingEvenWhenMappedNodeIsNoLongerInList()
+    {
+      NodeChildren children = new NodeChildren();
+      INode original = createSimpleNode("OriginalName");
+      children.add(original);
+      children.rename(original.getProperty().getDescription(), "RenamedMapping");
+      children.remove(0);
+
+      assertAll(
+          () -> assertTrue(children.asList().isEmpty()),
+          () -> assertSame(original, children.find("RenamedMapping"), "mapping survives index removal like the old map"),
+          () -> assertNull(children.find("OriginalName"))
+      );
+
+      INode foreign = createSimpleNode("RenamedMapping");
+      assertTrue(children.remove(foreign), "mapping name must report success even if the node is not in the list");
+      assertNull(children.find("RenamedMapping"));
+    }
+
+    @Test
+    void renameRejectsExistingMappingNameEvenWhenMappedNodeIsNoLongerInList()
+    {
+      NodeChildren children = new NodeChildren();
+      INode original = createSimpleNode("OriginalName");
+      INode other = createSimpleNode("OtherName");
+      children.add(original);
+      children.add(other);
+      children.rename(original.getProperty().getDescription(), "RenamedMapping");
+      children.remove(0);
+
+      RuntimeException exception = assertThrows(RuntimeException.class,
+                                               () -> children.rename(other.getProperty().getDescription(), "RenamedMapping"));
+      assertTrue(exception.getMessage().contains("already exists"), "existing mapping name must be rejected");
+    }
+
+    @Test
+    void shouldCheckTypeAndSourceTypeOnFindByDescription()
+    {
+      INode first = nodeChildren.get(0);
+      IPropertyDescription<?, ?> matching = first.getProperty().getDescription();
+      IPropertyDescription<?, ?> wrongType = new PropertyDescription<>(ColoredPitProvider.class, String.class,
+                                                                      matching.getName());
+      IPropertyDescription<?, ?> wrongSource = new PropertyDescription<>(DynamicTestPropertyPitProvider.class, Color.class,
+                                                                         matching.getName());
+
+      assertAll(
+          () -> assertSame(first, nodeChildren.find(matching)),
+          () -> assertNull(nodeChildren.find(wrongType)),
+          () -> assertNull(nodeChildren.find(wrongSource)),
+          () -> assertEquals(-1, nodeChildren.indexOf(wrongType)),
+          () -> assertEquals(-1, nodeChildren.indexOf(wrongSource))
       );
     }
   }

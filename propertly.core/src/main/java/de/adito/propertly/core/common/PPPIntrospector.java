@@ -8,6 +8,7 @@ import de.adito.propertly.core.spi.IPropertyPitProvider;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * PPPIntrospector supplies all IPropertyDescriptions for a class inherited from IPropertyPitProvider.
@@ -19,7 +20,7 @@ import java.util.*;
 public class PPPIntrospector
 {
 
-  private static final Map<Class, Set<IPropertyDescription>> ALREADY_KNOWN = new LinkedHashMap<>();
+  private static final Map<Class, Set<IPropertyDescription>> ALREADY_KNOWN = new ConcurrentHashMap<>();
   private static final Map<Class<? extends IPropertyPitProvider>, Class> CHILD_TYPES = new HashMap<>();
 
   private PPPIntrospector()
@@ -34,9 +35,12 @@ public class PPPIntrospector
    */
   public static Class<?> getChildType(Class<? extends IPropertyPitProvider> pCls)
   {
-    Class<?> childType = CHILD_TYPES.get(pCls);
-    if (childType == null)
+    synchronized (CHILD_TYPES)
     {
+      if (CHILD_TYPES.containsKey(pCls))
+        return CHILD_TYPES.get(pCls);
+
+      Class<?> childType;
       if (IPropertyPitProvider.class.isAssignableFrom(pCls))
       {
         try
@@ -53,8 +57,8 @@ public class PPPIntrospector
         throw new IllegalArgumentException("invalid class: " + pCls);
 
       CHILD_TYPES.put(pCls, childType);
+      return childType;
     }
-    return childType;
   }
 
   /**
@@ -64,8 +68,15 @@ public class PPPIntrospector
   public static Set<IPropertyDescription> get(Class<? extends IPropertyPitProvider> pPPPClass)
   {
     Set<IPropertyDescription> propertyDescriptions = ALREADY_KNOWN.get(pPPPClass);
-    if (propertyDescriptions == null)
+    if (propertyDescriptions != null)
+      return propertyDescriptions;
+
+    synchronized (ALREADY_KNOWN)
     {
+      propertyDescriptions = ALREADY_KNOWN.get(pPPPClass);
+      if (propertyDescriptions != null)
+        return propertyDescriptions;
+
       LinkedHashMap<String, List<IPropertyDescription>> namePropertyMap = new LinkedHashMap<>();
       for (Field field : _getAllFields(pPPPClass))
       {
@@ -128,8 +139,8 @@ public class PPPIntrospector
       }
       propertyDescriptions = Collections.unmodifiableSet(propertyDescriptions);
       ALREADY_KNOWN.put(pPPPClass, propertyDescriptions);
+      return propertyDescriptions;
     }
-    return propertyDescriptions;
   }
 
   private static List<Field> _getAllFields(Class pCls)
