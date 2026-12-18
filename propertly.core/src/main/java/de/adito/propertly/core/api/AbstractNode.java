@@ -74,10 +74,12 @@ public abstract class AbstractNode implements INode
     hierarchy = null;
     parent = null;
     property = null;
-    if (listeners != null && listeners.propertyListeners != null)
+    if (listeners != null)
+    {
       listeners.clear();
-    else
-      listeners = null;
+      listeners.propertyListeners = null;
+    }
+    listeners = null;
   }
 
   protected synchronized void clearListeners()

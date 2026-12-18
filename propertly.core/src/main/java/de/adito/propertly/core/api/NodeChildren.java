@@ -92,6 +92,9 @@ class NodeChildren extends AbstractNodeChildren
     int index = pIndex == null ? size : pIndex;
     if (index < 0 || index > size)
       throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+    MappingPatch patch = auxiliary instanceof MappingPatch ? (MappingPatch) auxiliary : null;
+    boolean overrideMapping = patch != null &&
+        (findEntry(patch, name) != null || containsLinearName(name));
     ensureCapacity(size + 1);
     if (index < size)
       System.arraycopy(children, index, children, index + 1, size - index);
@@ -107,6 +110,8 @@ class NodeChildren extends AbstractNodeChildren
         resizeTable(capacity);
       insertTableEntry(name, pNode);
     }
+    else if (overrideMapping)
+      setEntry(patch, name, true, pNode);
   }
 
   /**
@@ -120,33 +125,44 @@ class NodeChildren extends AbstractNodeChildren
   {
     ensureDynamicMode();
     String name = pNode.getProperty().getName();
-    if (!isTableBuilt())
+    if (isTableBuilt())
     {
-      INode mappedNode = findLinear(name);
+      Object[] table = (Object[]) auxiliary;
+      int capacity = table.length >>> 1;
+      int slot = findTableSlot(table, capacity, name);
+      if (slot < 0)
+        return false;
+      INode mappedNode = (INode) table[(slot << 1) + 1];
+      deleteTableSlot(table, capacity, slot);
       if (mappedNode == null)
         return false;
-      // Preserve the old map/list behaviour: the name mapping is removed even if it
-      // points to another node, and the list removes the first equal node.
-      ensureTable();
-      removeTableEntry(name);
       int nodeIndex = indexOfNode(pNode);
       if (nodeIndex >= 0)
         removeAt(nodeIndex);
       return true;
     }
 
-    Object[] table = (Object[]) auxiliary;
-    int capacity = table.length >>> 1;
-    int slot = findTableSlot(table, capacity, name);
-    if (slot < 0)
+    MappingPatch patch = auxiliary instanceof MappingPatch ? (MappingPatch) auxiliary : null;
+    MappingEntry entry = patch == null ? null : findEntry(patch, name);
+    if (entry != null)
+    {
+      if (!entry.present)
+        return false;
+      if (entry.node == null)
+      {
+        removeMappingKey(name);
+        return false;
+      }
+    }
+    else if (findLinear(name) == null)
       return false;
-    INode mappedNode = (INode) table[(slot << 1) + 1];
-    deleteTableSlot(table, capacity, slot);
-    if (mappedNode == null)
-      return false;
+
+    // Preserve the old map/list behaviour: the name mapping is removed even if it
+    // points to another node, and the list removes the first equal node.
     int nodeIndex = indexOfNode(pNode);
     if (nodeIndex >= 0)
       removeAt(nodeIndex);
+    removeMappingKey(name);
     return true;
   }
 
@@ -161,7 +177,7 @@ class NodeChildren extends AbstractNodeChildren
     ensureDynamicMode();
     INode removedNode = get(pIndex);
     removeAt(pIndex);
-    removeTableEntry(removedNode.getProperty().getName());
+    removeMappingKey(removedNode.getProperty().getName());
   }
 
   /**
@@ -178,10 +194,16 @@ class NodeChildren extends AbstractNodeChildren
     ensureDynamicMode();
     if (containsName(pName))
       throw new RuntimeException("property with name '" + pName + "' already exists.");
-    ensureTable();
-    INode node = removeTableEntry(pPropertyDescription.getName());
+    if (isTableBuilt())
+    {
+      INode node = removeTableEntry(pPropertyDescription.getName());
+      assert node != null;
+      insertTableEntry(pName, node);
+      return;
+    }
+    INode node = removeMappingKey(pPropertyDescription.getName());
     assert node != null;
-    insertTableEntry(pName, node);
+    putMapping(pName, node);
   }
 
   /**
@@ -311,11 +333,7 @@ class NodeChildren extends AbstractNodeChildren
       return null;
 
     if (isTableBuilt())
-    {
-      Object[] table = (Object[]) auxiliary;
-      int slot = findTableSlot(table, table.length >>> 1, pName);
-      return slot < 0 ? null : (INode) table[(slot << 1) + 1];
-    }
+      return findTableNode((Object[]) auxiliary, pName);
     if (isStatic())
     {
       int canonicalIndex = ((StaticState) auxiliary).layout().indexOf(pName);
@@ -323,12 +341,19 @@ class NodeChildren extends AbstractNodeChildren
         return null;
       return children[canonicalIndex];
     }
+    if (auxiliary instanceof MappingPatch)
+    {
+      if (size >= IMMEDIATE_INDEX_THRESHOLD)
+      {
+        ensureTable();
+        return findTableNode((Object[]) auxiliary, pName);
+      }
+      return findInPatch((MappingPatch) auxiliary, pName);
+    }
     if (size >= IMMEDIATE_INDEX_THRESHOLD)
     {
       ensureTable();
-      Object[] table = (Object[]) auxiliary;
-      int slot = findTableSlot(table, table.length >>> 1, pName);
-      return slot < 0 ? null : (INode) table[(slot << 1) + 1];
+      return findTableNode((Object[]) auxiliary, pName);
     }
     if (size >= LINEAR_LOOKUP_THRESHOLD)
     {
@@ -340,9 +365,7 @@ class NodeChildren extends AbstractNodeChildren
       if (auxiliary == PENDING_LOOKUP)
       {
         ensureTable();
-        Object[] table = (Object[]) auxiliary;
-        int slot = findTableSlot(table, table.length >>> 1, pName);
-        return slot < 0 ? null : (INode) table[(slot << 1) + 1];
+        return findTableNode((Object[]) auxiliary, pName);
       }
     }
     return findLinear(pName);
@@ -354,7 +377,43 @@ class NodeChildren extends AbstractNodeChildren
       return false;
     if (isTableBuilt())
       return findTableSlot((Object[]) auxiliary, ((Object[]) auxiliary).length >>> 1, pName) >= 0;
-    return findLinear(pName) != null;
+    if (isStatic())
+      return findNode(pName) != null;
+    if (auxiliary instanceof MappingPatch)
+    {
+      if (size >= IMMEDIATE_INDEX_THRESHOLD)
+      {
+        ensureTable();
+        return findTableSlot((Object[]) auxiliary, ((Object[]) auxiliary).length >>> 1, pName) >= 0;
+      }
+      return containsInPatch((MappingPatch) auxiliary, pName);
+    }
+    if (size >= IMMEDIATE_INDEX_THRESHOLD)
+    {
+      ensureTable();
+      return findTableSlot((Object[]) auxiliary, ((Object[]) auxiliary).length >>> 1, pName) >= 0;
+    }
+    if (size >= LINEAR_LOOKUP_THRESHOLD)
+    {
+      if (auxiliary == null)
+      {
+        auxiliary = PENDING_LOOKUP;
+        return containsLinearName(pName);
+      }
+      if (auxiliary == PENDING_LOOKUP)
+      {
+        ensureTable();
+        return findTableSlot((Object[]) auxiliary, ((Object[]) auxiliary).length >>> 1, pName) >= 0;
+      }
+    }
+    return containsLinearName(pName);
+  }
+
+  @Nullable
+  private static INode findTableNode(@NotNull Object[] pTable, @NotNull String pName)
+  {
+    int slot = findTableSlot(pTable, pTable.length >>> 1, pName);
+    return slot < 0 ? null : (INode) pTable[(slot << 1) + 1];
   }
 
   @Nullable
@@ -367,6 +426,149 @@ class NodeChildren extends AbstractNodeChildren
         return children[i];
     }
     return null;
+  }
+
+  private boolean containsLinearName(@NotNull String pName)
+  {
+    for (int i = 0; i < size; i++)
+    {
+      String childName = children[i].getProperty().getName();
+      if (childName == pName || pName.equals(childName))
+        return true;
+    }
+    return false;
+  }
+
+  @Nullable
+  private static MappingEntry findEntry(@NotNull MappingPatch pPatch, @NotNull String pName)
+  {
+    for (MappingEntry entry = pPatch.head; entry != null; entry = entry.next)
+    {
+      if (entry.name == pName || pName.equals(entry.name))
+        return entry;
+    }
+    return null;
+  }
+
+  @Nullable
+  private INode findInPatch(@NotNull MappingPatch pPatch, @NotNull String pName)
+  {
+    MappingEntry entry = findEntry(pPatch, pName);
+    return entry == null ? findLinear(pName) : entry.present ? entry.node : null;
+  }
+
+  private boolean containsInPatch(@NotNull MappingPatch pPatch, @NotNull String pName)
+  {
+    MappingEntry entry = findEntry(pPatch, pName);
+    return entry == null ? containsLinearName(pName) : entry.present;
+  }
+
+  private static void setEntry(@NotNull MappingPatch pPatch, @NotNull String pName,
+                               boolean pPresent, @Nullable INode pNode)
+  {
+    MappingEntry entry = findEntry(pPatch, pName);
+    if (entry != null)
+    {
+      entry.present = pPresent;
+      entry.node = pNode;
+    }
+    else
+      pPatch.head = new MappingEntry(pName, pPresent, pNode, pPatch.head);
+  }
+
+  private static void removeEntry(@NotNull MappingPatch pPatch, @NotNull String pName)
+  {
+    MappingEntry previous = null;
+    for (MappingEntry entry = pPatch.head; entry != null; entry = entry.next)
+    {
+      if (entry.name == pName || pName.equals(entry.name))
+      {
+        if (previous == null)
+          pPatch.head = entry.next;
+        else
+          previous.next = entry.next;
+        return;
+      }
+      previous = entry;
+    }
+  }
+
+  @Nullable
+  private INode removeMappingKey(@NotNull String pName)
+  {
+    if (isTableBuilt())
+      return removeTableEntry(pName);
+    MappingPatch patch = auxiliary instanceof MappingPatch ? (MappingPatch) auxiliary : null;
+    MappingEntry entry = patch == null ? null : findEntry(patch, pName);
+    INode mapped = entry != null ? (entry.present ? entry.node : null) : findLinear(pName);
+    if (containsLinearName(pName))
+    {
+      if (patch == null)
+      {
+        patch = new MappingPatch();
+        auxiliary = patch;
+      }
+      setEntry(patch, pName, false, null);
+    }
+    else if (entry != null)
+    {
+      removeEntry(patch, pName);
+      if (patch.head == null && auxiliary == patch)
+        auxiliary = null;
+    }
+    return mapped;
+  }
+
+  private void putMapping(@NotNull String pName, @Nullable INode pNode)
+  {
+    if (isTableBuilt())
+    {
+      insertTableEntry(pName, pNode);
+      return;
+    }
+    MappingPatch patch = auxiliary instanceof MappingPatch ? (MappingPatch) auxiliary : null;
+    if (patch == null)
+    {
+      patch = new MappingPatch();
+      auxiliary = patch;
+    }
+    setEntry(patch, pName, true, pNode);
+  }
+
+  /**
+   * Removes mapping overrides that became redundant after the node's property
+   * description was updated following a rename.
+   */
+  void reconcileMapping()
+  {
+    if (!(auxiliary instanceof MappingPatch))
+      return;
+    MappingPatch patch = (MappingPatch) auxiliary;
+    MappingEntry previous = null;
+    MappingEntry entry = patch.head;
+    while (entry != null)
+    {
+      MappingEntry next = entry.next;
+      boolean redundant;
+      if (!entry.present)
+        redundant = !containsLinearName(entry.name);
+      else if (entry.node == null)
+        redundant = findLinear(entry.name) == null;
+      else
+        redundant = findLinear(entry.name) == entry.node;
+      if (redundant)
+      {
+        if (previous == null)
+          patch.head = next;
+        else
+          previous.next = next;
+      }
+      else
+        previous = entry;
+      entry = next;
+    }
+    if (patch.head == null)
+      auxiliary = null;
   }
 
   private int indexOfNode(@NotNull INode pNode)
@@ -438,12 +640,35 @@ class NodeChildren extends AbstractNodeChildren
   {
     if (isTableBuilt())
       return;
-    int capacity = capacityFor(Math.max(1, size));
+    MappingPatch patch = auxiliary instanceof MappingPatch ? (MappingPatch) auxiliary : null;
+    int extraEntries = 0;
+    if (patch != null)
+    {
+      for (MappingEntry entry = patch.head; entry != null; entry = entry.next)
+      {
+        if (entry.present)
+          extraEntries++;
+      }
+    }
+    int capacity = capacityFor(Math.max(1, size + extraEntries));
     Object[] newTable = new Object[capacity << 1];
     for (int i = 0; i < size; i++)
     {
       INode node = children[i];
-      insertTableEntry(newTable, capacity, node.getProperty().getName(), node);
+      String name = node.getProperty().getName();
+      if (patch != null && findEntry(patch, name) != null)
+        continue;
+      if (findTableSlot(newTable, capacity, name) >= 0)
+        continue;
+      insertTableEntry(newTable, capacity, name, node);
+    }
+    if (patch != null)
+    {
+      for (MappingEntry entry = patch.head; entry != null; entry = entry.next)
+      {
+        if (entry.present)
+          insertTableEntry(newTable, capacity, entry.name, entry.node);
+      }
     }
     auxiliary = newTable;
   }
@@ -593,63 +818,6 @@ class NodeChildren extends AbstractNodeChildren
   // Static provider support
   // ---------------------------------------------------------------------------
 
-  @NotNull
-  static NodeChildren createStatic(@NotNull StaticPitLayout pLayout, @NotNull INode[] pNodesByIndex)
-  {
-    NodeChildren result = new NodeChildren();
-    result.children = pNodesByIndex;
-    result.auxiliary = pLayout;
-    result.size = pNodesByIndex.length;
-    return result;
-  }
-
-  @Nullable
-  static NodeChildren createOrdered(@NotNull Class<? extends IPropertyPitProvider> pProviderClass,
-                                    @NotNull INode[] pNodesInDisplayOrder)
-  {
-    StaticPitLayout layout = StaticPitLayout.forProvider(pProviderClass);
-    int count = layout.size();
-    if (pNodesInDisplayOrder.length != count)
-      return null;
-
-    INode[] canonicalNodes = new INode[count];
-    int[] order = null;
-    for (int i = 0; i < count; i++)
-    {
-      INode node = pNodesInDisplayOrder[i];
-      if (node == null)
-        return null;
-      int canonicalIndex = layout.indexOf(node.getProperty().getName());
-      if (canonicalIndex < 0 || canonicalNodes[canonicalIndex] != null)
-        return null;
-      canonicalNodes[canonicalIndex] = node;
-      if (order == null)
-      {
-        if (canonicalIndex != i)
-        {
-          order = new int[count];
-          for (int j = 0; j < i; j++)
-            order[j] = j;
-          order[i] = canonicalIndex;
-        }
-      }
-      else
-        order[i] = canonicalIndex;
-    }
-    return createStatic(layout, canonicalNodes, order);
-  }
-
-  @NotNull
-  private static NodeChildren createStatic(@NotNull StaticPitLayout pLayout, @NotNull INode[] pNodesByIndex,
-                                           @Nullable int[] pOrder)
-  {
-    NodeChildren result = new NodeChildren();
-    result.children = pNodesByIndex;
-    result.auxiliary = pOrder == null ? pLayout : new OrderedStaticState(pLayout, pOrder);
-    result.size = pNodesByIndex.length;
-    return result;
-  }
-
   /**
    * Prepares an incremental static build in canonical order. Callers clear the
    * container first (matching the previous clear-then-add sequence).
@@ -773,6 +941,27 @@ class NodeChildren extends AbstractNodeChildren
   private int compareIndices(int pLeft, int pRight, @NotNull Comparator pComparator)
   {
     return pComparator.compare(children[pLeft].getProperty(), children[pRight].getProperty());
+  }
+
+  private static final class MappingPatch
+  {
+    private MappingEntry head;
+  }
+
+  private static final class MappingEntry
+  {
+    private final String name;
+    private boolean present;
+    private INode node;
+    private MappingEntry next;
+
+    private MappingEntry(String pName, boolean pPresent, @Nullable INode pNode, @Nullable MappingEntry pNext)
+    {
+      name = pName;
+      present = pPresent;
+      node = pNode;
+      next = pNext;
+    }
   }
 
   private abstract static class StaticState

@@ -692,6 +692,29 @@ class NodeChildrenTest
     }
 
     @Test
+    void mappingOverridesSurvivePromotionToCompactIndex()
+    {
+      NodeChildren children = new NodeChildren();
+      INode original = createSimpleNode("OriginalName");
+      INode other = createSimpleNode("OtherName");
+      children.add(original);
+      children.add(other);
+      assertTrue(children.remove(createSimpleNode("OriginalName")));
+      INode replacement = createSimpleNode("OriginalName");
+      children.add(replacement);
+      children.rename(replacement.getProperty().getDescription(), "RenamedMapping");
+      for (int i = 0; i < 10; i++)
+        children.add(createSimpleNode("Bulk" + i));
+
+      assertAll(
+          () -> assertNull(children.find("OriginalName")),
+          () -> assertSame(replacement, children.find("RenamedMapping")),
+          () -> assertSame(other, children.find("OtherName")),
+          () -> assertEquals(13, children.asList().size())
+      );
+    }
+
+    @Test
     void renameRejectsExistingMappingNameEvenWhenMappedNodeIsNoLongerInList()
     {
       NodeChildren children = new NodeChildren();

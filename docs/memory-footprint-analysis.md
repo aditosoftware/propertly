@@ -82,7 +82,7 @@ private HierarchyProperty property;   // 1 ref  -> always non-null after constru
 private _MixedReferences listeners;   // lazily allocated
 ```
 
-`Node extends AbstractNode` adds `Object value` and `AbstractNodeChildren children` → **32 B total**.
+`Node extends AbstractNode` adds `Object value` and `NodeChildren children` → **32 B total**.
 
 `HierarchyProperty implements IProperty`:
 
@@ -97,7 +97,10 @@ private IPropertyDescription propertyDescription;
 instance whose description can be swapped on rename (`HierarchyProperty.setPropertyDescription`).
 Property listeners are now stored lazily on `AbstractNode` inside its existing `_MixedReferences`
 holder, so the wrapper only contains the two references and measures **16 B** in the lab (§8).
-Listener registration/firing semantics and `clearListeners()` behaviour are preserved.
+Listener registration/firing semantics and `clearListeners()` behaviour are preserved. On node
+removal all listener storage is cleared and dropped, so retaining an invalid node cannot retain
+the property-listener graph; a held `IProperty` reference still supports listener add/remove
+through its node, but invalid nodes never fire events.
 
 `NodeChildren` (baseline, dynamic and static pits alike):
 
@@ -116,7 +119,11 @@ node already holds via its description). In the optimised code:
   `NodeChildren$StaticPitLayout` for name lookup; display-order indirection is allocated only after
   `reorder` or a non-canonical copy. Mutable providers use dynamic mode: one `INode[]` plus an
   optional compact open-addressing table stored in a single interleaved `Object[]` (key/node pairs),
-  created lazily on repeated lookups (or immediately for 8+ children). No `HashMap` or `ArrayList`.
+  created lazily on repeated lookups/adds (or immediately for 8+ children), so explicit `add`
+  loops stay O(1) amortised. No `HashMap` or `ArrayList`. Small containers perform removals and
+  renames without allocating the index table; the rare mapping anomalies (foreign node removal,
+  renamed mapping still pointing at an unmodified description) are kept in a tiny linked override
+  list and promoted into the table only if the container later needs an index.
 
 ## 4. Indirect cost in JDK collections (baseline, inferred – verified in lab in §8)
 
@@ -147,7 +154,8 @@ generic array-backed children storage (unified `NodeChildren` in static-layout m
    and allocate the name→node `HashMap` lazily on first `find(String)`; or derive the name index from
    the list (children counts are small: 2.14 M nodes over 0.32 M containers ≈ 6.7 children each).
    Expected: ~0.3 M `HashMap` + 0.3 M `ArrayList` + 0.3 M table arrays and one `HashMap$Node` per child
-   less → **tens of MiB/pod**, no API change (`AbstractNodeChildren` stays).
+   less → **tens of MiB/pod**, no public API change (storage stays package-private behind
+   `NodeChildren` and its new `AbstractNodeChildren` base).
    Risk: `find(String)` becomes O(children) unless the map is built lazily – keep an access counter
    or build on second lookup.
 2. **Drop the `HierarchyProperty` wrapper per node.**
@@ -199,7 +207,7 @@ generic array-backed children storage (unified `NodeChildren` in static-layout m
 
 Measured on the same machine with OpenJDK 25.0.5.1 (`-XX:+UseCompactObjectHeaders`, `-Xms512m -Xmx3g`)
 using `GC.class_histogram` after building the model roots. Baseline is the pre-change code
-(`origin/master`, `290ee40`); before/after harnesses are `/tmp/opencode/MemoryMeasure.java` and
+(`origin/master`, `d29830d`); before/after harnesses are `/tmp/opencode/MemoryMeasure.java` and
 `/tmp/opencode/Bench2.java` (not part of this repository). All numbers below are measured, not estimates.
 The production numbers in §2 remain the 2026-12-03 baseline; production pods were not re-measured here.
 
@@ -247,8 +255,9 @@ The lookup index was triggered before the histogram (so the lazy tables are incl
 Measured effect: **−693,304 B (−13.0 %)** and **−20,943 objects** for the 3,000 roots, i.e.
 **−231.10 B per root** (6 nodes/root) and **−38.52 B per node**. The `NodeChildren` object itself grew
 16 B → 24 B, and the interleaved `Object[]` lookup table replaces two parallel arrays (no eager
-`HashMap`/`ArrayList`/entry objects). The index is not allocated when containers stay small and are
-never looked up repeatedly.
+`HashMap`/`ArrayList`/entry objects). The index is not allocated when containers stay small
+(including small removals/renames without mapping anomalies); explicit adds trigger it at the same
+thresholds as lookups so large mutable providers do not degrade to O(n²) construction.
 
 ### 8.3 Runtime benchmark (no regression)
 

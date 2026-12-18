@@ -21,7 +21,9 @@ public class PPPIntrospector
 {
 
   private static final Map<Class, Set<IPropertyDescription>> ALREADY_KNOWN = new ConcurrentHashMap<>();
-  private static final Map<Class<? extends IPropertyPitProvider>, Class> CHILD_TYPES = new HashMap<>();
+  private static final Map<Class<? extends IPropertyPitProvider>, Class> CHILD_TYPES = new ConcurrentHashMap<>();
+  private static final Object ALREADY_KNOWN_LOCK = new Object();
+  private static final Object CHILD_TYPES_LOCK = new Object();
 
   private PPPIntrospector()
   {
@@ -35,7 +37,11 @@ public class PPPIntrospector
    */
   public static Class<?> getChildType(Class<? extends IPropertyPitProvider> pCls)
   {
-    synchronized (CHILD_TYPES)
+    Class<?> cachedChildType = CHILD_TYPES.get(pCls);
+    if (cachedChildType != null)
+      return cachedChildType;
+
+    synchronized (CHILD_TYPES_LOCK)
     {
       if (CHILD_TYPES.containsKey(pCls))
         return CHILD_TYPES.get(pCls);
@@ -71,7 +77,7 @@ public class PPPIntrospector
     if (propertyDescriptions != null)
       return propertyDescriptions;
 
-    synchronized (ALREADY_KNOWN)
+    synchronized (ALREADY_KNOWN_LOCK)
     {
       propertyDescriptions = ALREADY_KNOWN.get(pPPPClass);
       if (propertyDescriptions != null)

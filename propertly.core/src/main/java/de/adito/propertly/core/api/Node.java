@@ -320,11 +320,14 @@ public class Node extends AbstractNode
     try {
       String oldName = property.getName();
       Node parent = (Node) getParent();
-      if (parent != null) {
-        assert parent.children != null;
-        parent.children.rename(property.getDescription(), pName);
+      Node localParent = parent;
+      if (localParent != null) {
+        assert localParent.children != null;
+        localParent.children.rename(property.getDescription(), pName);
       }
       ((HierarchyProperty) property).setPropertyDescription(property.getDescription().copy(pName));
+      if (localParent != null)
+        localParent.children.reconcileMapping();
       firePropertyNameChanged(oldName, pName, pAttributes);
     }
     catch (Exception e) {

@@ -61,6 +61,74 @@ class NodeChildrenCompactStorageTest
     assertNoCollectionFields(children);
   }
 
+  @Test
+  void addingManyChildrenBuildsCompactIndexWithoutRepeatedLinearScans() throws Exception
+  {
+    NodeChildren children = new NodeChildren();
+    List<INode> nodes = new ArrayList<>();
+    for (int i = 0; i < 32; i++)
+    {
+      INode node = createNode("AddedChild" + i);
+      nodes.add(node);
+      children.add(node);
+    }
+
+    assertTrue(readAuxiliary(children) instanceof Object[],
+               "explicit add() must trigger the compact name index like repeated lookup");
+    for (int i = 0; i < nodes.size(); i++)
+      assertSame(nodes.get(i), children.find("AddedChild" + i));
+
+    assertNoCollectionFields(children);
+  }
+
+  @Test
+  void removeAndRenameOnSmallContainerDoNotBuildIndexArray() throws Exception
+  {
+    NodeChildren children = new NodeChildren();
+    INode first = createNode("First");
+    INode second = createNode("Second");
+    children.add(first);
+    children.add(second);
+
+    assertTrue(children.remove(first));
+    assertFalse(readAuxiliary(children) instanceof Object[],
+                "remove() on a small container must not allocate the index array");
+
+    children.rename(second.getProperty().getDescription(), "Renamed");
+    assertFalse(readAuxiliary(children) instanceof Object[],
+                "rename() on a small container must not allocate the index array");
+    assertSame(second, children.find("Renamed"));
+    assertNull(children.find("Second"));
+  }
+
+  @Test
+  void removingForeignNodeWithExistingNameOnSmallContainerKeepsMappingSemanticsWithoutIndex() throws Exception
+  {
+    NodeChildren children = new NodeChildren();
+    INode original = createNode("Original");
+    children.add(original);
+
+    INode foreign = createNode("Original");
+    assertTrue(children.remove(foreign));
+    assertFalse(readAuxiliary(children) instanceof Object[],
+                "foreign removal on a small container must not allocate the index array");
+    assertEquals(1, children.asList().size());
+    assertNull(children.find("Original"));
+
+    INode replacement = createNode("Original");
+    children.add(replacement);
+    assertSame(replacement, children.find("Original"));
+    assertFalse(readAuxiliary(children) instanceof Object[],
+                "reusing a dropped name on a small container must not allocate the index array");
+  }
+
+  private static Object readAuxiliary(NodeChildren pChildren) throws Exception
+  {
+    Field field = NodeChildren.class.getDeclaredField("auxiliary");
+    field.setAccessible(true);
+    return field.get(pChildren);
+  }
+
   private static void assertNoCollectionFields(NodeChildren pChildren) throws Exception
   {
     List<Object> pending = new ArrayList<>();

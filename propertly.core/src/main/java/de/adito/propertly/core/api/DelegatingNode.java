@@ -276,6 +276,8 @@ public class DelegatingNode extends AbstractNode
         parent.children.rename(property.getDescription(), pName);
       }
       ((HierarchyProperty) property).setPropertyDescription(property.getDescription().copy(pName));
+      if (parent != null)
+        parent.children.reconcileMapping();
       firePropertyNameChanged(oldName, pName, pAttributes);
     }
     catch (Exception e)

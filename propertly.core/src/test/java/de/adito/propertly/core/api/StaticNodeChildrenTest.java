@@ -38,7 +38,7 @@ class StaticNodeChildrenTest
   @Test
   void findAndGetByDescription()
   {
-    NodeChildren children = NodeChildren.createStatic(layout, nodes);
+    NodeChildren children = createStatic(layout, nodes);
 
     for (int i = 0; i < nodes.length; i++)
     {
@@ -63,7 +63,7 @@ class StaticNodeChildrenTest
   @Test
   void listAndIteratorAreUnmodifiableAndInOrder()
   {
-    NodeChildren children = NodeChildren.createStatic(layout, nodes);
+    NodeChildren children = createStatic(layout, nodes);
 
     List<INode> list = children.asList();
     assertEquals(nodes.length, list.size());
@@ -86,7 +86,7 @@ class StaticNodeChildrenTest
   @Test
   void reorderChangesDisplayOrderButKeepsLookup()
   {
-    NodeChildren children = NodeChildren.createStatic(layout, nodes);
+    NodeChildren children = createStatic(layout, nodes);
 
     Comparator<IProperty> descending = (pLeft, pRight) -> pRight.getName().compareTo(pLeft.getName());
     children.reorder(descending);
@@ -123,30 +123,34 @@ class StaticNodeChildrenTest
   }
 
   @Test
-  void createOrderedPreservesDisplayOrderAndRejectsInvalidInput()
+  void staticBuildPreservesDisplayOrder()
   {
     INode[] reversed = new INode[nodes.length];
+    int[] canonicalIndices = new int[nodes.length];
     for (int i = 0; i < nodes.length; i++)
+    {
       reversed[i] = nodes[nodes.length - 1 - i];
+      canonicalIndices[i] = layout.indexOf(reversed[i].getProperty().getName());
+    }
 
-    NodeChildren children = NodeChildren.createOrdered(ColoredPitProvider.class, reversed);
-    assertNotNull(children);
+    NodeChildren children = new NodeChildren();
+    children.beginStaticBuild(layout, canonicalIndices);
+    for (int i = 0; i < reversed.length; i++)
+      children.addBuilt(canonicalIndices[i], reversed[i]);
+    children.finishStaticBuild();
+
     for (int i = 0; i < nodes.length; i++)
     {
       assertSame(reversed[i], children.get(i));
       assertEquals(i, children.indexOf(nodes[nodes.length - 1 - i].getProperty().getDescription()));
+      assertSame(reversed[i], children.find(reversed[i].getProperty().getName()));
     }
-
-    assertNull(NodeChildren.createOrdered(ColoredPitProvider.class, new INode[0]));
-    INode[] duplicate = Arrays.copyOf(nodes, nodes.length);
-    duplicate[1] = duplicate[0];
-    assertNull(NodeChildren.createOrdered(ColoredPitProvider.class, duplicate));
   }
 
   @Test
   void clearEmptiesAllViews()
   {
-    NodeChildren children = NodeChildren.createStatic(layout, nodes);
+    NodeChildren children = createStatic(layout, nodes);
     List<INode> list = children.asList();
 
     children.clear();
@@ -181,7 +185,7 @@ class StaticNodeChildrenTest
   @Test
   void listIteratorFailsFastAndReorderInvalidatesIterators()
   {
-    NodeChildren children = NodeChildren.createStatic(layout, nodes);
+    NodeChildren children = createStatic(layout, nodes);
     List<INode> view = children.asList();
 
     Iterator<INode> iterator = view.iterator();
@@ -378,6 +382,16 @@ class StaticNodeChildrenTest
     {
       executor.shutdownNow();
     }
+  }
+
+  private static NodeChildren createStatic(NodeChildren.StaticPitLayout pLayout, INode[] pNodes)
+  {
+    NodeChildren children = new NodeChildren();
+    children.beginStaticBuild(pLayout);
+    for (int i = 0; i < pNodes.length; i++)
+      children.addBuilt(i, pNodes[i]);
+    children.finishStaticBuild();
+    return children;
   }
 
   private static Object readChildren(INode pNode) throws Exception
