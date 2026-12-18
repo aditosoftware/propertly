@@ -40,7 +40,12 @@ public class PPPIntrospectorTest
 
   private static class WRONG_INIT_PIT extends AbstractPPP<IPropertyPitProvider, WRONG_MODIFIER_PIT, Object>
   {
-    public static final IPropertyDescription<WRONG_MODIFIER_PIT, String> PROPERTY = PD.create(WRONG_MODIFIER_PIT.class);
+    public static final IPropertyDescription<WRONG_MODIFIER_PIT, String> PROPERTY = createFailingProperty();
+
+    private static IPropertyDescription<WRONG_MODIFIER_PIT, String> createFailingProperty()
+    {
+      throw new InitializationException("intentional initialization failure");
+    }
   }
 
   @Test
