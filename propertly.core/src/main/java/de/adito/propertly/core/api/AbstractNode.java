@@ -74,7 +74,10 @@ public abstract class AbstractNode implements INode
     hierarchy = null;
     parent = null;
     property = null;
-    listeners = null;
+    if (listeners != null && listeners.propertyListeners != null)
+      listeners.clear();
+    else
+      listeners = null;
   }
 
   protected synchronized void clearListeners()
@@ -107,6 +110,82 @@ public abstract class AbstractNode implements INode
     ensureValid();
     if (listeners != null)
       listeners.remove(pListener);
+  }
+
+  synchronized void addWeakPropertyListener(@NotNull IPropertyEventListener pListener)
+  {
+    if (listeners == null)
+      listeners = new _MixedReferences();
+    if (listeners.propertyListeners == null)
+      listeners.propertyListeners = new MixedReferences<>();
+    listeners.propertyListeners.addWeak(pListener);
+  }
+
+  synchronized void addStrongPropertyListener(@NotNull IPropertyEventListener pListener)
+  {
+    if (listeners == null)
+      listeners = new _MixedReferences();
+    if (listeners.propertyListeners == null)
+      listeners.propertyListeners = new MixedReferences<>();
+    listeners.propertyListeners.addStrong(pListener);
+  }
+
+  synchronized void removePropertyListener(@NotNull IPropertyEventListener pListener)
+  {
+    if (listeners != null && listeners.propertyListeners != null)
+      listeners.propertyListeners.remove(pListener);
+  }
+
+  private MixedReferences<IPropertyEventListener> getPropertyListeners()
+  {
+    synchronized (this)
+    {
+      return listeners == null ? null : listeners.propertyListeners;
+    }
+  }
+
+  void firePropertyValueWillBeChanged(@NotNull IProperty pProperty, @Nullable Object pOldValue, @Nullable Object pNewValue,
+                                      @NotNull Consumer<Runnable> pOnRemoved, @NotNull Set<Object> pAttributes)
+  {
+    MixedReferences<IPropertyEventListener> localListeners = getPropertyListeners();
+    if (localListeners == null)
+      return;
+    for (IPropertyEventListener listener : localListeners)
+      //noinspection unchecked
+      listener.propertyValueWillBeChanged(pProperty, pOldValue, pNewValue, pOnRemoved, pAttributes);
+  }
+
+  void firePropertyValueChanged(@NotNull IProperty pProperty, @Nullable Object pOldValue, @Nullable Object pNewValue,
+                                @NotNull Set<Object> pAttributes)
+  {
+    MixedReferences<IPropertyEventListener> localListeners = getPropertyListeners();
+    if (localListeners == null)
+      return;
+    for (IPropertyEventListener listener : localListeners)
+      //noinspection unchecked
+      listener.propertyValueChanged(pProperty, pOldValue, pNewValue, pAttributes);
+  }
+
+  void firePropertyNameChanged(@NotNull IProperty pProperty, @NotNull String pOldName, @NotNull String pNewName,
+                               @NotNull Set<Object> pAttributes)
+  {
+    MixedReferences<IPropertyEventListener> localListeners = getPropertyListeners();
+    if (localListeners == null)
+      return;
+    for (IPropertyEventListener listener : localListeners)
+      //noinspection unchecked
+      listener.propertyNameChanged(pProperty, pOldName, pNewName, pAttributes);
+  }
+
+  void firePropertyWillBeRemoved(@NotNull IProperty pProperty, @NotNull Consumer<Runnable> pOnRemoved,
+                                 @NotNull Set<Object> pAttributes)
+  {
+    MixedReferences<IPropertyEventListener> localListeners = getPropertyListeners();
+    if (localListeners == null)
+      return;
+    for (IPropertyEventListener listener : localListeners)
+      //noinspection unchecked
+      listener.propertyWillBeRemoved(pProperty, pOnRemoved, pAttributes);
   }
 
   protected void fireValueWillBeChange(@Nullable Object pOldValue, @Nullable Object pNewValue, @NotNull Consumer<Runnable> pOnRemoved,
@@ -255,6 +334,8 @@ public abstract class AbstractNode implements INode
    */
   private static class _MixedReferences extends MixedReferences<IPropertyPitEventListener>
   {
+    private MixedReferences<IPropertyEventListener> propertyListeners;
+
     @NotNull
     @Override
     public List<IPropertyPitEventListener> getObjects()

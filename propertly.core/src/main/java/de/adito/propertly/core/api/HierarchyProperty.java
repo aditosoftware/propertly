@@ -4,7 +4,6 @@ import de.adito.propertly.core.common.PropertlyUtility;
 import de.adito.propertly.core.common.exception.InaccessibleException;
 import de.adito.propertly.core.common.exception.PropertlyRenameException;
 import de.adito.propertly.core.spi.*;
-import de.adito.util.weak.MixedReferences;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -21,7 +20,6 @@ class HierarchyProperty implements IProperty
 
   private AbstractNode node;
   private IPropertyDescription propertyDescription;
-  private MixedReferences<IPropertyEventListener> listeners;
 
   HierarchyProperty(AbstractNode pNode, IPropertyDescription pPropertyDescription)
   {
@@ -121,71 +119,42 @@ class HierarchyProperty implements IProperty
   }
 
   @Override
-  public synchronized void addWeakListener(@NotNull IPropertyEventListener pListener)
+  public void addWeakListener(@NotNull IPropertyEventListener pListener)
   {
-    if (listeners == null)
-      listeners = new MixedReferences<>();
-    listeners.addWeak(pListener);
+    node.addWeakPropertyListener(pListener);
   }
 
   @Override
-  public synchronized void addStrongListener(@NotNull IPropertyEventListener pListener)
+  public void addStrongListener(@NotNull IPropertyEventListener pListener)
   {
-    if (listeners == null)
-      listeners = new MixedReferences<>();
-    listeners.addStrong(pListener);
+    node.addStrongPropertyListener(pListener);
   }
 
   @Override
-  public synchronized void removeListener(@NotNull IPropertyEventListener pListener)
+  public void removeListener(@NotNull IPropertyEventListener pListener)
   {
-    if (listeners != null)
-      listeners.remove(pListener);
+    node.removePropertyListener(pListener);
   }
 
   void fireValueWillBeChanged(@Nullable Object pOldValue, @Nullable Object pNewValue, @NotNull Consumer<Runnable> pOnRemoved,
                               @NotNull Set<Object> pAttributes)
   {
-    synchronized (this) {
-      if (listeners == null)
-        return;
-    }
-    for (IPropertyEventListener listener : listeners)
-      //noinspection unchecked
-      listener.propertyValueWillBeChanged(this, pOldValue, pNewValue, pOnRemoved, pAttributes);
+    node.firePropertyValueWillBeChanged(this, pOldValue, pNewValue, pOnRemoved, pAttributes);
   }
 
   void fireValueChanged(@Nullable Object pOldValue, @Nullable Object pNewValue, @NotNull Set<Object> pAttributes)
   {
-    synchronized (this) {
-      if (listeners == null)
-        return;
-    }
-    for (IPropertyEventListener listener : listeners)
-      //noinspection unchecked
-      listener.propertyValueChanged(this, pOldValue, pNewValue, pAttributes);
+    node.firePropertyValueChanged(this, pOldValue, pNewValue, pAttributes);
   }
 
   void fireNameChanged(@NotNull String pOldName, @NotNull String pNewName, @NotNull Set<Object> pAttributes)
   {
-    synchronized (this) {
-      if (listeners == null)
-        return;
-    }
-    for (IPropertyEventListener listener : listeners)
-      //noinspection unchecked
-      listener.propertyNameChanged(this, pOldName, pNewName, pAttributes);
+    node.firePropertyNameChanged(this, pOldName, pNewName, pAttributes);
   }
 
   void fireWillBeRemoved(@NotNull Consumer<Runnable> pOnRemoved, @NotNull Set<Object> pAttributes)
   {
-    synchronized (this) {
-      if (listeners == null)
-        return;
-    }
-    for (IPropertyEventListener listener : listeners)
-      //noinspection unchecked
-      listener.propertyWillBeRemoved(this, pOnRemoved, pAttributes);
+    node.firePropertyWillBeRemoved(this, pOnRemoved, pAttributes);
   }
 
   AbstractNode getNode()
