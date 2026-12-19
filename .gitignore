@@ -6,3 +6,4 @@
 # maven
 /target
 /*/target
+**/.flattened-pom.xml

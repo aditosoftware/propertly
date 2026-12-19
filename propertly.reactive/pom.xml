@@ -11,6 +11,7 @@
   </parent>
 
   <artifactId>propertly.reactive</artifactId>
+  <name>${project.groupId}:${project.artifactId}</name>
   <version>1.1.1</version>
 
   <dependencies>
